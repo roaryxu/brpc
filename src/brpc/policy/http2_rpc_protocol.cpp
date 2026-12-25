@@ -1516,6 +1516,34 @@ void H2StreamContext::SetState(H2StreamState state) {
 }
 #endif
 
+// The minimal validation of RFC 9113 section 8.2.1. Not checked here: uppercase
+// names, which HPacker already converted to lowercase, and whitespace around
+// the value.
+static bool IsValidHeaderField(const HPacker::Header& field) {
+    // Only a pseudo-header has a colon in its name, and only as first character.
+    size_t i = (field.name[0] == ':' ? 1 : 0);
+    for (; i < field.name.size(); ++i) {
+        const uint8_t c = field.name[i];
+        if (c <= 0x20 || c >= 0x7f || c == ':') {
+            return false;
+        }
+    }
+    return field.value.find_first_of("\r\n\0", 0, 3) == std::string::npos;
+}
+
+// RFC 9113 section 8.2.2: these fields describe an HTTP/1 connection and must
+// not appear in HTTP/2 messages, except for "te: trailers".
+static bool IsConnectionSpecificField(const std::string& name,
+                                      const std::string& value) {
+    const char* const s = name.c_str();
+    return strcasecmp(s, "connection") == 0 ||
+        strcasecmp(s, "keep-alive") == 0 ||
+        strcasecmp(s, "proxy-connection") == 0 ||
+        strcasecmp(s, "transfer-encoding") == 0 ||
+        strcasecmp(s, "upgrade") == 0 ||
+        (strcasecmp(s, "te") == 0 && strcasecmp(value.c_str(), "trailers") != 0);
+}
+
 int H2StreamContext::ConsumeHeaders(butil::IOBufBytesIterator& it) {
     HPacker& hpacker = _conn_ctx->hpacker();
     HttpHeader& h = header();
@@ -1547,6 +1575,23 @@ int H2StreamContext::ConsumeHeaders(butil::IOBufBytesIterator& it) {
             // memory on fields nobody is going to read. A peer that keeps
             // piling them up still runs into max_header_list_size above, which
             // escalates to a connection error as it has to.
+            continue;
+        }
+        // The value is not logged, it may be a credential.
+        if (!IsValidHeaderField(pair)) {
+            LOG(ERROR) << "Invalid character in name or value of header=`"
+                       << butil::ToPrintable(pair.name)
+                       << "', stream_id=" << _stream_id;
+            _rejected_error = H2_PROTOCOL_ERROR;
+            continue;
+        }
+        // Responses are not checked: older bRPC servers send every header that
+        // the service has set.
+        if (_conn_ctx->is_server_side() &&
+            IsConnectionSpecificField(pair.name, pair.value)) {
+            LOG(ERROR) << "Connection-specific header=`" << pair.name
+                       << "' in request, stream_id=" << _stream_id;
+            _rejected_error = H2_PROTOCOL_ERROR;
             continue;
         }
         if (_in_trailer_section) {
@@ -1602,8 +1647,8 @@ int H2StreamContext::ConsumeHeaders(butil::IOBufBytesIterator& it) {
                                    << ", stream_id=" << _stream_id;
                         _rejected_error = H2_PROTOCOL_ERROR;
                     } else if (h.uri().SetH2Path(pair.value) != 0) {
-                        // Including path/query/fragment. Fails on a CR/LF
-                        // in the value or too many query parameters.
+                        // Including path/query/fragment. Fails on too many
+                        // query parameters, CR/LF was already refused above.
                         LOG(ERROR) << h.uri().status().error_cstr()
                                    << ", stream_id=" << _stream_id;
                         _rejected_error = H2_ENHANCE_YOUR_CALM;
@@ -2126,6 +2171,9 @@ H2UnsentRequest::AppendAndDestroySelf(butil::IOBuf* out, Socket* socket) {
             const HttpHeader& h = _cntl->http_request();
             for (HttpHeader::HeaderIterator it = h.HeaderBegin();
                  it != h.HeaderEnd(); ++it) {
+                if (IsConnectionSpecificField(it->first, it->second)) {
+                    continue;
+                }
                 HPacker::Header header(it->first, it->second);
                 hpacker.Encode(&appender, header, options);
             }
@@ -2161,6 +2209,9 @@ size_t H2UnsentRequest::EstimatedByteSize() {
         const HttpHeader& h = _cntl->http_request();
         for (HttpHeader::HeaderIterator it = h.HeaderBegin();
              it != h.HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;
+            }
             sz += it->first.size() + it->second.size() + 1;
         }
     }
@@ -2181,6 +2232,9 @@ void H2UnsentRequest::Print(std::ostream& os) const {
         const HttpHeader& h = _cntl->http_request();
         for (HttpHeader::HeaderIterator it = h.HeaderBegin();
              it != h.HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;  // not sent
+            }
             os << "> " << it->first << " = " << it->second << '\n';
         }
     }
@@ -2302,6 +2356,9 @@ H2UnsentResponse::AppendAndDestroySelf(butil::IOBuf* out, Socket* socket) {
             if (_http_response) {
                 for (HttpHeader::HeaderIterator it = _http_response->HeaderBegin();
                      it != _http_response->HeaderEnd(); ++it) {
+                    if (IsConnectionSpecificField(it->first, it->second)) {
+                        continue;
+                    }
                     HPacker::Header header(it->first, it->second);
                     hpacker.Encode(&appender, header, options);
                 }
@@ -2407,6 +2464,9 @@ size_t H2UnsentResponse::EstimatedByteSize() {
     if (_http_response) {
         for (HttpHeader::HeaderIterator it = _http_response->HeaderBegin();
              it != _http_response->HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;
+            }
             sz += it->first.size() + it->second.size() + 1;
         }
     }
@@ -2422,6 +2482,9 @@ void H2UnsentResponse::Print(std::ostream& os) const {
     if (_http_response) {
         for (HttpHeader::HeaderIterator it = _http_response->HeaderBegin();
              it != _http_response->HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;  // not sent
+            }
             os << "> " << it->first << " = " << it->second << '\n';
         }
     }

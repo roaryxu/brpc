@@ -381,6 +381,100 @@ TEST(H2UnsentMessage, append_and_destroy_self_keeps_hpack_state_on_refused_inser
     EXPECT_EQ("Bearer bob", headers["authorization"]);
 }
 
+// RFC 9113 section 8.2.2: an endpoint must not generate a message with
+// connection-specific fields, and TE may only be "trailers".
+void SetConnectionSpecificHeaders(brpc::HttpHeader* h) {
+    h->SetHeader("Connection", "keep-alive");
+    h->SetHeader("Keep-Alive", "timeout=5");
+    h->SetHeader("Proxy-Connection", "keep-alive");
+    h->SetHeader("Transfer-Encoding", "chunked");
+    h->SetHeader("Upgrade", "h2c");
+    h->SetHeader("TE", "gzip");
+    h->SetHeader("X-Kept", "1");
+}
+
+void CheckNoConnectionSpecificHeaders(
+        const std::map<std::string, std::string>& headers,
+        const std::string& printed) {
+    for (const char* name : { "connection", "keep-alive", "proxy-connection",
+                              "transfer-encoding", "upgrade", "te" }) {
+        EXPECT_EQ(0u, headers.count(name)) << name;
+    }
+    EXPECT_EQ(1u, headers.count("x-kept"));
+    EXPECT_EQ(std::string::npos, printed.find("Transfer-Encoding")) << printed;
+    EXPECT_NE(std::string::npos, printed.find("X-Kept")) << printed;
+}
+
+TEST(H2UnsentMessage, request_leaves_out_connection_specific_headers) {
+    brpc::SocketId id;
+    brpc::SocketUniquePtr sock;
+    brpc::SocketOptions options;
+    options.user = brpc::get_client_side_messenger();
+    ASSERT_EQ(0, brpc::Socket::Create(options, &id));
+    ASSERT_EQ(0, brpc::Socket::Address(id, &sock));
+
+    brpc::policy::H2Context* ctx =
+        new brpc::policy::H2Context(sock.get(), nullptr);
+    ASSERT_EQ(0, ctx->Init());
+    sock->initialize_parsing_context(&ctx);
+    brpc::HPacker peer;
+    ASSERT_EQ(0, peer.Init(ctx->_unack_local_settings.header_table_size));
+
+    brpc::Controller cntl;
+    cntl.http_request().uri() = "http://example.com/echo";
+    SetConnectionSpecificHeaders(&cntl.http_request());
+    brpc::policy::H2UnsentRequest* request =
+        brpc::policy::H2UnsentRequest::New(&cntl);
+    std::ostringstream printed;
+    request->Print(printed);
+    butil::IOBuf out;
+    ASSERT_TRUE(request->AppendAndDestroySelf(&out, sock.get()).ok());
+    std::map<std::string, std::string> headers;
+    ASSERT_TRUE(DecodeHeaderBlock(&peer, &out, &headers));
+    CheckNoConnectionSpecificHeaders(headers, printed.str());
+
+    // gRPC requests carry this one.
+    cntl.http_request().SetHeader("TE", "trailers");
+    request = brpc::policy::H2UnsentRequest::New(&cntl);
+    ASSERT_TRUE(request->AppendAndDestroySelf(&out, sock.get()).ok());
+    ASSERT_TRUE(DecodeHeaderBlock(&peer, &out, &headers));
+    EXPECT_EQ("trailers", headers["te"]);
+}
+
+TEST(H2UnsentMessage, response_leaves_out_connection_specific_headers) {
+    brpc::Server server;
+    brpc::SocketId id;
+    brpc::SocketUniquePtr sock;
+    brpc::SocketOptions options;
+    ASSERT_EQ(0, brpc::Socket::Create(options, &id));
+    ASSERT_EQ(0, brpc::Socket::Address(id, &sock));
+
+    brpc::policy::H2Context* ctx =
+        new brpc::policy::H2Context(sock.get(), &server);
+    ASSERT_EQ(0, ctx->Init());
+    sock->initialize_parsing_context(&ctx);
+    brpc::policy::H2StreamContext* sctx =
+        new brpc::policy::H2StreamContext(false);
+    sctx->Init(ctx, 1);
+    ASSERT_EQ(0, ctx->TryToInsertStream(1, sctx));
+    sctx->_remote_ended = true;
+    brpc::HPacker peer;
+    ASSERT_EQ(0, peer.Init(ctx->_unack_local_settings.header_table_size));
+
+    brpc::Controller cntl;
+    SetConnectionSpecificHeaders(&cntl.http_response());
+    brpc::policy::H2UnsentResponse* response =
+        brpc::policy::H2UnsentResponse::New(&cntl, 1, false);
+    ASSERT_TRUE(response != nullptr);
+    std::ostringstream printed;
+    response->Print(printed);
+    butil::IOBuf out;
+    ASSERT_TRUE(response->AppendAndDestroySelf(&out, sock.get()).ok());
+    std::map<std::string, std::string> headers;
+    ASSERT_TRUE(DecodeHeaderBlock(&peer, &out, &headers));
+    CheckNoConnectionSpecificHeaders(headers, printed.str());
+}
+
 TEST(H2UnsentMessage, request_throughput) {
     brpc::Controller cntl;
     butil::IOBuf request_buf;

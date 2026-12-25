@@ -315,17 +315,19 @@ friend class H2Context;
     // against the local max_header_list_size in ConsumeHeaders().
     uint64_t _decoded_header_list_size;
     // Set when this message must be refused although the connection itself is
-    // still healthy: it is malformed (invalid or unknown pseudo-header, RFC
-    // 9113 section 8.1.1 mandates a stream error of type PROTOCOL_ERROR) or it
-    // violates a local limit (too many headers, too many query parameters in
-    // :path). Only the stream is reset so that the other streams keep working,
-    // but the error cannot be raised where it is detected: HPACK keeps a
-    // dynamic table per connection, so leaving the rest of the block undecoded
-    // would desynchronize it from the encoding table of the peer and corrupt
-    // every header block that follows. RFC 9113 section 10.5.1: "The field
-    // block MUST be processed to ensure a consistent connection state, unless
-    // the connection is closed." Hence the rejection is remembered here and
-    // turned into a RST_STREAM once END_HEADERS is reached.
+    // still healthy: it is malformed (invalid or unknown pseudo-header,
+    // prohibited character in a field, connection-specific field in a request,
+    // RFC 9113 section 8.1.1 mandates a stream error of type PROTOCOL_ERROR)
+    // or it violates a local limit (too many headers, too many query
+    // parameters in :path). Only the stream is reset so that the other
+    // streams keep working, but the error cannot be raised where it is
+    // detected: HPACK keeps a dynamic table per connection, so leaving the
+    // rest of the block undecoded would desynchronize it from the encoding
+    // table of the peer and corrupt every header block that follows. RFC 9113
+    // section 10.5.1: "The field block MUST be processed to ensure a
+    // consistent connection state, unless the connection is closed." Hence
+    // the rejection is remembered here and turned into a RST_STREAM once
+    // END_HEADERS is reached.
     H2Error _rejected_error;
     butil::atomic<uint64_t> _deferred_response_id;
     SocketUniquePtr _deferred_response_sock;
