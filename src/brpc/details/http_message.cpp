@@ -276,8 +276,14 @@ int HttpMessage::on_headers_complete(http_parser *parser) {
 
     // If server receives a response to a HEAD request, returns 1 and then
     // the parser will interpret that as saying that this message has no body.
+    // https://www.rfc-editor.org/rfc/rfc9112#section-6.3
+    // A 204 (No Content) or 304 (Not Modified) response has no body either,
+    // regardless of its Content-Length or Transfer-Encoding. Otherwise
+    // http_parser waits for a body that the server does not send.
     if (parser->type == HTTP_RESPONSE &&
-        http_message->request_method() == HTTP_METHOD_HEAD) {
+        (http_message->request_method() == HTTP_METHOD_HEAD ||
+         parser->status_code == HTTP_STATUS_NO_CONTENT ||
+         parser->status_code == HTTP_STATUS_NOT_MODIFIED)) {
         return 1;
     }
     return 0;
@@ -799,6 +805,15 @@ void MakeRawHttpResponse(butil::IOBuf* response,
     bool is_invalid_content = h->status_code() < HTTP_STATUS_OK ||
                               h->status_code() == HTTP_STATUS_NO_CONTENT;
     bool is_head_req = h->method() == HTTP_METHOD_HEAD;
+    if (h->status_code() == HTTP_STATUS_NOT_MODIFIED) {
+        // https://www.rfc-editor.org/rfc/rfc9110#section-15.4.5
+        // A 304 (Not Modified) response cannot contain content.
+        // https://www.rfc-editor.org/rfc/rfc9110#section-8.6
+        // A server MUST NOT send Content-Length in it unless the value is the
+        // length of the content in a 200 (OK) response to the same request.
+        // Only the user knows that length, so a user-set one is kept.
+        content = nullptr;
+    }
     if (is_invalid_content) {
         // https://www.rfc-editor.org/rfc/rfc7230#section-3.3.1
         // A server MUST NOT send a Transfer-Encoding header field in any

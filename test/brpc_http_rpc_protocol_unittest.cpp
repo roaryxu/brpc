@@ -173,6 +173,17 @@ public:
         }
         res->set_message(EXP_RESPONSE);
     }
+
+    // Only sets the status code and leaves the response empty.
+    void ComboEcho(::google::protobuf::RpcController* cntl_base,
+                   const ::test::ComboRequest*,
+                   ::test::ComboResponse*,
+                   ::google::protobuf::Closure* done) {
+        brpc::ClosureGuard done_guard(done);
+        brpc::Controller* cntl =
+            static_cast<brpc::Controller*>(cntl_base);
+        cntl->http_response().set_status_code(brpc::HTTP_STATUS_NOT_MODIFIED);
+    }
 };
 
 class HttpTest : public ::testing::Test{
@@ -698,6 +709,36 @@ TEST_F(HttpTest, process_request_wrong_method) {
     ProcessMessage(brpc::policy::ProcessHttpRequest, msg, false);
     ASSERT_EQ(1ll, _server._nerror_bvar.get_value());
     CheckResponseCode(false, brpc::HTTP_STATUS_NOT_FOUND);
+}
+
+TEST_F(HttpTest, not_modified_response_has_no_body) {
+    const char* paths[] = {
+        "/EchoService/ComboEcho",
+        "/js/jquery_min",
+        "/js/flot_min",
+        "/js/viz_min",
+    };
+    for (size_t i = 0; i < arraysize(paths); ++i) {
+        brpc::policy::HttpContext* msg = MakeGetRequestMessage(paths[i]);
+        msg->header().SetHeader("If-Modified-Since",
+                                "Wed, 16 Sep 2015 01:25:30 GMT");
+        ProcessMessage(brpc::policy::ProcessHttpRequest, msg, false);
+
+        int bytes_in_pipe = 0;
+        ASSERT_EQ(0, ioctl(_pipe_fds[0], FIONREAD, &bytes_in_pipe));
+        ASSERT_GT(bytes_in_pipe, 0) << paths[i];
+        butil::IOPortal buf;
+        ASSERT_EQ(bytes_in_pipe,
+                  buf.append_from_file_descriptor(_pipe_fds[0], bytes_in_pipe));
+        const std::string response = buf.to_string();
+        EXPECT_EQ(0u, response.find("HTTP/1.1 304 Not Modified\r\n"))
+            << paths[i] << '\n' << response;
+        EXPECT_EQ(std::string::npos, response.find("Content-Length"))
+            << paths[i] << '\n' << response;
+        // Nothing follows the empty line.
+        EXPECT_EQ(response.size() - 4, response.find("\r\n\r\n"))
+            << paths[i] << '\n' << response;
+    }
 }
 
 TEST_F(HttpTest, grpc_response_status_validation) {
