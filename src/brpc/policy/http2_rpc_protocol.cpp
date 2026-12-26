@@ -1531,6 +1531,23 @@ static bool IsValidHeaderField(const HPacker::Header& field) {
     return field.value.find_first_of("\r\n\0", 0, 3) == std::string::npos;
 }
 
+// RFC 9113 section 8.2.2: these fields describe an HTTP/1 connection and must
+// not appear in HTTP/2 messages, except for "te: trailers".
+static bool IsConnectionSpecificField(const std::string& name,
+                                      const std::string& value) {
+    const char* const s = name.c_str();
+    switch (butil::ascii_tolower(*s)) {
+    case 'c': return strcasecmp(s, "connection") == 0;
+    case 'k': return strcasecmp(s, "keep-alive") == 0;
+    case 'p': return strcasecmp(s, "proxy-connection") == 0;
+    case 't': return strcasecmp(s, "transfer-encoding") == 0 ||
+        (strcasecmp(s, "te") == 0 &&
+         strcasecmp(value.c_str(), "trailers") != 0);
+    case 'u': return strcasecmp(s, "upgrade") == 0;
+    }
+    return false;
+}
+
 int H2StreamContext::ConsumeHeaders(butil::IOBufBytesIterator& it) {
     HPacker& hpacker = _conn_ctx->hpacker();
     HttpHeader& h = header();
@@ -1569,6 +1586,15 @@ int H2StreamContext::ConsumeHeaders(butil::IOBufBytesIterator& it) {
             LOG(ERROR) << "Invalid character in name or value of header=`"
                        << butil::ToPrintable(pair.name)
                        << "', stream_id=" << _stream_id;
+            _rejected_error = H2_PROTOCOL_ERROR;
+            continue;
+        }
+        // Responses are not checked: older bRPC servers send every header that
+        // the service has set.
+        if (_conn_ctx->is_server_side() &&
+            IsConnectionSpecificField(pair.name, pair.value)) {
+            LOG(ERROR) << "Connection-specific header=`" << pair.name
+                       << "' in request, stream_id=" << _stream_id;
             _rejected_error = H2_PROTOCOL_ERROR;
             continue;
         }
@@ -2149,6 +2175,9 @@ H2UnsentRequest::AppendAndDestroySelf(butil::IOBuf* out, Socket* socket) {
             const HttpHeader& h = _cntl->http_request();
             for (HttpHeader::HeaderIterator it = h.HeaderBegin();
                  it != h.HeaderEnd(); ++it) {
+                if (IsConnectionSpecificField(it->first, it->second)) {
+                    continue;
+                }
                 HPacker::Header header(it->first, it->second);
                 hpacker.Encode(&appender, header, options);
             }
@@ -2184,6 +2213,9 @@ size_t H2UnsentRequest::EstimatedByteSize() {
         const HttpHeader& h = _cntl->http_request();
         for (HttpHeader::HeaderIterator it = h.HeaderBegin();
              it != h.HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;
+            }
             sz += it->first.size() + it->second.size() + 1;
         }
     }
@@ -2204,6 +2236,9 @@ void H2UnsentRequest::Print(std::ostream& os) const {
         const HttpHeader& h = _cntl->http_request();
         for (HttpHeader::HeaderIterator it = h.HeaderBegin();
              it != h.HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;  // not sent
+            }
             os << "> " << it->first << " = " << it->second << '\n';
         }
     }
@@ -2325,6 +2360,9 @@ H2UnsentResponse::AppendAndDestroySelf(butil::IOBuf* out, Socket* socket) {
             if (_http_response) {
                 for (HttpHeader::HeaderIterator it = _http_response->HeaderBegin();
                      it != _http_response->HeaderEnd(); ++it) {
+                    if (IsConnectionSpecificField(it->first, it->second)) {
+                        continue;
+                    }
                     HPacker::Header header(it->first, it->second);
                     hpacker.Encode(&appender, header, options);
                 }
@@ -2430,6 +2468,9 @@ size_t H2UnsentResponse::EstimatedByteSize() {
     if (_http_response) {
         for (HttpHeader::HeaderIterator it = _http_response->HeaderBegin();
              it != _http_response->HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;
+            }
             sz += it->first.size() + it->second.size() + 1;
         }
     }
@@ -2445,6 +2486,9 @@ void H2UnsentResponse::Print(std::ostream& os) const {
     if (_http_response) {
         for (HttpHeader::HeaderIterator it = _http_response->HeaderBegin();
              it != _http_response->HeaderEnd(); ++it) {
+            if (IsConnectionSpecificField(it->first, it->second)) {
+                continue;  // not sent
+            }
             os << "> " << it->first << " = " << it->second << '\n';
         }
     }
