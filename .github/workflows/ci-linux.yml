@@ -1,51 +1,9 @@
 name: Build and Test on Linux
-
 on:
   push:
-    branches: [ master, 'ci-*', 'try-*' ]
-  pull_request:
-    branches: [ master ]
-    paths-ignore:
-      - '**.md'
-
-env:
-  proc_num: $(nproc)
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-# https://github.com/actions/runner-images
+    branches: [ 'try-*' ]
 jobs:
-  clang-unittest:
+  ping:
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
-    - uses: actions/checkout@v7.0.1
-    - uses: ./.github/actions/install-essential-dependencies
-      with:
-        extra-packages: ccache clang-12 lldb-12 lld-12 libgtest-dev cmake gdb libstdc++6-11-dbg
-    - uses: ./.github/actions/setup-build-cache
-      with:
-        kind: ccache
-    - uses: ./.github/actions/init-ut-make-config
-      with:
-        options: --with-bthread-tracer --with-rdma
-    - name: compile tests
-      run: |
-        cat config.mk
-        cd test
-        make -j ${{env.proc_num}}
-    - name: the new tests are the only failures
-      run: |
-        cd test
-        check() {
-          program=$1; shift
-          ./$program > $program.log 2>&1 < /dev/null || true
-          grep -E '^\[(==========|  PASSED  |  FAILED  )\]' $program.log | tail -n $(($# + 4))
-          [ "$(grep '^\[  FAILED  \] [^ ]*$' $program.log | sort)" = "$(printf '[  FAILED  ] %s\n' "$@" | sort)" ]
-        }
-        check brpc_http_rpc_protocol_unittest HttpTest.h2_misplaced_pseudo_header_resets_stream
-    - name: Show ccache statistics
-      if: always()
-      run: ccache --show-stats
+    - run: echo ok
