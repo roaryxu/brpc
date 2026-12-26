@@ -1,0 +1,65 @@
+name: HTTP unit tests
+
+on:
+  push:
+    branches: [ 'test-*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    continue-on-error: true  # no failure mail, the result of each job is still shown
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: with the change
+          programs: brpc_h2_unsent_message_unittest brpc_hpack_unittest brpc_http_message_unittest brpc_http_parser_unittest brpc_http_rpc_protocol_unittest brpc_http_status_code_unittest brpc_grpc_protocol_unittest
+        - name: the new test without the last commit
+          programs: brpc_http_rpc_protocol_unittest
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 3
+    - name: Take src from the commit before
+      if: matrix.name == 'the new test without the last commit'
+      run: |
+        git checkout HEAD~2 -- src
+        git diff --stat HEAD~2
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y make clang-12 libssl-dev libgflags-dev libprotobuf-dev libprotoc-dev \
+          protobuf-compiler libleveldb-dev libgtest-dev
+    - name: Build
+      run: |
+        sh config_brpc.sh --headers=/usr/include --libs=/usr/lib --cc=clang-12 --cxx=clang++-12 --nodebugsymbols
+        make -C test NEED_GPERFTOOLS=0 -j"$(nproc)" ${{ matrix.programs }}
+    - name: All tests pass
+      if: matrix.name == 'with the change'
+      working-directory: test
+      run: |
+        rc=0
+        for p in ${{ matrix.programs }}; do
+          ./$p > $p.log 2>&1 < /dev/null || { rc=1; cat $p.log; }
+          echo "$p"
+          grep -E '^\[(==========|  PASSED  |  FAILED  )\]' $p.log | tail -n 12
+          grep -q '^\[  PASSED  \] [1-9]' $p.log || rc=1
+        done
+        exit $rc
+    - name: The new tests are the only failures
+      if: matrix.name == 'the new test without the last commit'
+      working-directory: test
+      run: |
+        check() {
+          program=$1; shift
+          ./$program > $program.log 2>&1 < /dev/null || true
+          echo "$program"
+          grep -E '^\[(==========|  PASSED  |  FAILED  )\]' $program.log | tail -n $(($# + 4))
+          [ "$(grep '^\[  FAILED  \] [^ ]*$' $program.log | sort)" = "$(printf '[  FAILED  ] %s\n' "$@" | sort)" ]
+        }
+        check brpc_http_rpc_protocol_unittest HttpTest.h2_consume_pseudo_headers_after_init
