@@ -4480,6 +4480,34 @@ TEST_F(HttpTest, reject_connect_request_with_body_framing) {
     EXPECT_EQ(0, bytes_in_pipe);
 }
 
+TEST_F(HttpTest, reject_http_1_0_request_with_transfer_encoding) {
+    // An HTTP/1.0 request carrying Transfer-Encoding must be rejected with 400
+    // instead of reading a chunked body and then the next request.
+    butil::IOBuf buf;
+    buf.append("POST /EchoService/Echo HTTP/1.0\r\n"
+               "Transfer-Encoding: chunked\r\n\r\n"
+               "0\r\n\r\n"
+               "GET /health HTTP/1.0\r\n\r\n");
+    brpc::ParseResult result =
+        brpc::policy::ParseHttpMessage(&buf, _socket.get(), false, nullptr);
+    EXPECT_EQ(brpc::PARSE_ERROR_NOT_ENOUGH_DATA, result.error());
+    int bytes_in_pipe = 0;
+    ASSERT_EQ(0, ioctl(_pipe_fds[0], FIONREAD, &bytes_in_pipe));
+    ASSERT_GT(bytes_in_pipe, 0);
+    butil::IOPortal response;
+    ASSERT_EQ(bytes_in_pipe,
+              response.append_from_file_descriptor(_pipe_fds[0], bytes_in_pipe));
+    EXPECT_NE(std::string::npos, response.to_string().find(" 400 "));
+
+    // Nothing after the headers is parsed.
+    const size_t old_size = buf.size();
+    result = brpc::policy::ParseHttpMessage(&buf, _socket.get(), false, nullptr);
+    EXPECT_EQ(brpc::PARSE_ERROR_NOT_ENOUGH_DATA, result.error());
+    EXPECT_EQ(old_size, buf.size());
+    ASSERT_EQ(0, ioctl(_pipe_fds[0], FIONREAD, &bytes_in_pipe));
+    EXPECT_EQ(0, bytes_in_pipe);
+}
+
 TEST_F(HttpTest, http_expect) {
     brpc::Server server;
     HttpServiceImpl svc;

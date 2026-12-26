@@ -744,6 +744,41 @@ TEST(HttpMessageTest, connect_request_with_body_framing_is_rejected) {
                                            "Transfer-Encoding-X: a\r\n\r\n"));
 }
 
+TEST(HttpMessageTest, http_1_0_request_with_transfer_encoding_is_rejected) {
+    GFLAGS_NAMESPACE::FlagSaver flag_saver;
+    // Otherwise Content-Length beside chunked is rejected in any version.
+    brpc::FLAGS_allow_chunked_length = true;
+
+    const char* rejected[] = {
+        "POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.0\r\nTransfer-Encoding: gzip\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "POST / HTTP/1.0\r\nContent-Length: 5\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        // HTTP/2.0 in a request line is taken for HTTP/1.0, and a missing
+        // version for HTTP/0.9.
+        "POST / HTTP/2.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        "POST /\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    };
+    for (size_t i = 0; i < arraysize(rejected); ++i) {
+        EXPECT_EQ(brpc::HPE_CB_headers_complete, ParseHttpErrno(rejected[i]))
+            << rejected[i];
+    }
+
+    const char* accepted[] = {
+        "POST / HTTP/1.0\r\nContent-Length: 5\r\n\r\nhello",
+        // A header name that only starts with Transfer-Encoding is not framing.
+        "POST / HTTP/1.0\r\nTransfer-Encoding-X: a\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: a.com\r\nContent-Length: 5\r\n"
+        "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        // Responses are not checked.
+        "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    };
+    for (size_t i = 0; i < arraysize(accepted); ++i) {
+        EXPECT_EQ(brpc::HPE_OK, ParseHttpErrno(accepted[i])) << accepted[i];
+    }
+}
+
 TEST(HttpMessageTest, ctl_in_chunk_extension) {
     const std::string valid =
         "POST /a HTTP/1.1\r\n"
