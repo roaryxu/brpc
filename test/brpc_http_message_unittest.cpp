@@ -981,6 +981,38 @@ TEST(HttpMessageTest, reject_1xx_with_body_framing) {
     }
 }
 
+TEST(HttpMessageTest, parse_204_and_304_without_body) {
+    // These responses end at the empty line, whatever their framing headers
+    // say. The bytes after it belong to the next response.
+    const char* status_lines[] = {
+        "HTTP/1.1 204 No Content\r\n",
+        "HTTP/1.1 304 Not Modified\r\n",
+    };
+    const char* framing_headers[] = {
+        "",
+        "Content-Length: 0\r\n",
+        "Content-Length: 5\r\n",
+        "Transfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: gzip\r\n",
+    };
+    const std::string next_response = "HTTP/1.1 200 OK\r\n"
+                                      "Content-Length: 5\r\n\r\n"
+                                      "hello";
+    for (size_t i = 0; i < arraysize(status_lines); ++i) {
+        for (size_t j = 0; j < arraysize(framing_headers); ++j) {
+            const std::string response =
+                std::string(status_lines[i]) + framing_headers[j] + "\r\n";
+            butil::IOBuf buf;
+            AppendInOneBlock(&buf, response + next_response);
+            brpc::HttpMessage http_message;
+            EXPECT_EQ((ssize_t)response.size(),
+                      http_message.ParseFromIOBuf(buf)) << response;
+            EXPECT_TRUE(http_message.Completed()) << response;
+            EXPECT_TRUE(http_message.body().empty()) << response;
+        }
+    }
+}
+
 TEST(HttpMessageTest, htab_is_ows_in_header_values) {
     // Trailing OWS after the number, alone and mixed with SP.
     ASSERT_EQ(brpc::HPE_OK, ParseHttpErrno("POST / HTTP/1.1\r\n"
@@ -1488,6 +1520,41 @@ TEST(HttpMessageTest, serialize_http_response) {
     MakeRawHttpResponse(&response, &header, &content);
     ASSERT_EQ("HTTP/1.1 200 OK\r\nFoo: Bar\r\nContent-Length: 100\r\n\r\n", response)
         << butil::ToPrintable(response);
+}
+
+TEST(HttpMessageTest, serialize_304_response_round_trip) {
+    // A 304 carries the headers set by user, but neither the content nor a
+    // content-length made from it.
+    const char* user_headers[][2] = {
+        { "Foo", "Bar" },
+        { "Content-Length", "100" },
+        { "Transfer-Encoding", "chunked" },
+    };
+    const brpc::HttpMethod methods[] = {
+        brpc::HTTP_METHOD_GET,
+        brpc::HTTP_METHOD_HEAD,
+    };
+    for (size_t i = 0; i < arraysize(user_headers); ++i) {
+        for (size_t j = 0; j < arraysize(methods); ++j) {
+            brpc::HttpHeader header;
+            header.set_method(methods[j]);
+            header.set_status_code(brpc::HTTP_STATUS_NOT_MODIFIED);
+            header.SetHeader(user_headers[i][0], user_headers[i][1]);
+            butil::IOBuf content;
+            content.append("data");
+            butil::IOBuf response;
+            MakeRawHttpResponse(&response, &header, &content);
+            EXPECT_EQ(std::string("HTTP/1.1 304 Not Modified\r\n") +
+                      user_headers[i][0] + ": " + user_headers[i][1] +
+                      "\r\n\r\n", response.to_string());
+
+            brpc::HttpMessage http_message(false, methods[j]);
+            EXPECT_EQ((ssize_t)response.size(),
+                      http_message.ParseFromIOBuf(response));
+            EXPECT_TRUE(http_message.Completed()) << http_message._parser;
+            EXPECT_TRUE(http_message.body().empty());
+        }
+    }
 }
 
 TEST(HttpMessageTest, serialize_header_with_crlf_is_not_injected) {
