@@ -1,0 +1,53 @@
+name: HTTP unit tests with AddressSanitizer
+
+on:
+  push:
+    branches: [ 'test-asan-*' ]
+
+permissions:
+  contents: read
+
+env:
+  proc_num: $(nproc)
+
+jobs:
+  asan:
+    name: 12 rounds
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    continue-on-error: true  # no failure mail, the result of the job is still shown
+    env:
+      programs: brpc_h2_unsent_message_unittest brpc_hpack_unittest brpc_http_message_unittest brpc_http_parser_unittest brpc_http_rpc_protocol_unittest brpc_http_status_code_unittest brpc_grpc_protocol_unittest
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - uses: ./.github/actions/install-essential-dependencies
+      with:
+        extra-packages: clang-12 lldb-12 lld-12 libgtest-dev cmake gdb libstdc++6-11-dbg
+    - uses: ./.github/actions/init-ut-make-config
+      with:
+        options: --with-bthread-tracer --with-asan
+    - name: Build
+      run: make -C test NEED_GPERFTOOLS=0 -j "$(nproc)" $programs
+    - name: Run every program 12 times
+      working-directory: test
+      run: |
+        export ASAN_OPTIONS="detect_leaks=1:detect_stack_use_after_return=1"
+        bad=0
+        for round in $(seq 12); do
+          for p in $programs; do
+            start=$(date +%s)
+            ./$p > $p.log 2>&1 < /dev/null &
+            pid=$!
+            while kill -0 $pid 2>/dev/null && [ $(($(date +%s) - start)) -lt 300 ]; do sleep 1; done
+            if kill -0 $pid 2>/dev/null; then
+              echo "round $round: $p HANGS in $(grep '^\[ RUN' $p.log | tail -n 1)"
+              tail -n 40 $p.log
+              sudo gdb -p $pid -batch -ex 'set pagination 0' -ex 'thread apply all bt' 2>/dev/null | tail -n 400
+              kill -9 $pid
+            fi
+            rc=0; wait $pid || rc=$?
+            echo "round $round: $p rc=$rc $(($(date +%s) - start)) s, $(grep '^\[  PASSED' $p.log)"
+            [ $rc = 0 ] || { bad=1; grep -E '^\[  FAILED|ERROR: |SUMMARY: ' $p.log | head -n 20; }
+          done
+        done
+        exit $bad
