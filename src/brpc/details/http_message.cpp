@@ -240,6 +240,17 @@ int HttpMessage::on_headers_complete(http_parser *parser) {
         return -1;
     }
 
+    // https://www.rfc-editor.org/rfc/rfc9112#section-6.1
+    // The framing of an HTTP/1.0 message with a Transfer-Encoding header is
+    // faulty, even if a Content-Length is present. A front-end may ignore the
+    // header and see another end of the request, so reject the request instead
+    // of reading its body as chunked.
+    if (is_http_request && parser->uses_transfer_encoding &&
+        headers.before_http_1_1()) {
+        LOG(ERROR) << "HTTP protocol error: HTTP/1.0 with Transfer-Encoding";
+        return -1;
+    }
+
     // https://datatracker.ietf.org/doc/html/rfc7230#section-3.3.3
     // If a message is received with both a Transfer-Encoding and a
     // Content-Length header field, the Transfer-Encoding overrides the
