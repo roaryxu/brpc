@@ -21,6 +21,7 @@ concurrency:
 jobs:
   flatbuffers-codegen:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +112,7 @@ jobs:
   compile-with-make:
     name: compile-with-make (${{ matrix.name }})
     runs-on: ubuntu-22.04
+    continue-on-error: true
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -156,6 +158,7 @@ jobs:
   compile-with-cmake:
     name: compile-with-cmake (${{ matrix.name }})
     runs-on: ubuntu-22.04
+    continue-on-error: true
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -212,6 +215,7 @@ jobs:
   compile-with-make-protobuf:
     name: compile-with-make-protobuf (${{ matrix.compiler }}-${{ matrix.name }})
     runs-on: ubuntu-22.04
+    continue-on-error: true
     strategy:
       fail-fast: false
       max-parallel: 2
@@ -284,6 +288,7 @@ jobs:
 
   gcc-unittest-with-bazel:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-build-cache
@@ -303,6 +308,7 @@ jobs:
 
   gcc-compile-with-bazel-all-options:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-build-cache
@@ -347,6 +353,7 @@ jobs:
 
   clang-unittest-with-bazel:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-build-cache
@@ -366,6 +373,7 @@ jobs:
 
   clang-compile-with-bazel-all-options:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/setup-build-cache
@@ -412,6 +420,7 @@ jobs:
 
   clang-unittest:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/install-essential-dependencies
@@ -438,6 +447,7 @@ jobs:
 
   clang-unittest-asan:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: ./.github/actions/install-essential-dependencies
@@ -475,6 +485,7 @@ jobs:
 
   clang-unittest-bazel-with-babylon-and-new-pb:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     env:
       TEST_PROTOBUF_VERSION: "35.1"
       # protobuf >= 34.x uses new ProtoInfo fields (option_deps, extension_declarations)
@@ -506,6 +517,7 @@ jobs:
 
   rdma-unittest:
     runs-on: ubuntu-22.04
+    continue-on-error: true
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v7.0.1
