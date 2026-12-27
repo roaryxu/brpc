@@ -1,0 +1,103 @@
+name: HTTP unit tests
+
+on:
+  push:
+    branches: [ 'test-*' ]
+
+permissions:
+  contents: read
+
+env:
+  changed: brpc_h2_unsent_message_unittest brpc_http_rpc_protocol_unittest
+  request: H2UnsentMessage.request_leaves_out_connection_specific_headers
+  response: HttpTest.h2_response_leaves_out_connection_specific_headers
+  receive: HttpTest.h2_connection_specific_field_resets_stream
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    continue-on-error: true  # no failure mail, the result is still shown
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { name: 'With the change', kind: new }
+        - { name: 'New tests on the old code', kind: old }
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 7
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y make clang-12 libssl-dev libgflags-dev libprotobuf-dev libprotoc-dev \
+          protobuf-compiler libleveldb-dev libgtest-dev locales
+        sudo locale-gen tr_TR.UTF-8
+    - name: Prepare the checks
+      run: |
+        # Sets LC_CTYPE before main() because the test programs do not call setlocale().
+        cat > /tmp/turkish.c <<'C'
+        #include <locale.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <strings.h>
+        __attribute__((constructor)) static void set_locale(void) {
+            if (setlocale(LC_CTYPE, "tr_TR.UTF-8") == NULL) {
+                fprintf(stderr, "no tr_TR.UTF-8\n");
+                abort();
+            }
+            fprintf(stderr, "LC_CTYPE=tr_TR.UTF-8, strcasecmp(\"X-ID\", \"x-id\")=%d\n",
+                    strcasecmp("X-ID", "x-id"));
+        }
+        C
+        clang-12 -shared -fPIC -o /tmp/turkish.so /tmp/turkish.c
+        # only_failures <program> <expected failure>... : runs the three new tests
+        cat > /tmp/only_failures.sh <<'SH'
+        program=$1; shift
+        LD_PRELOAD=$preload ./$program --gtest_filter="$request:$response:$receive" > new.log 2>&1 < /dev/null || true
+        grep -a -E '^LC_CTYPE|^\[(==========|  PASSED  |  FAILED  |       OK )\]|^h2(:grpc)?: |^trailers|^te=' new.log
+        grep -a -q '^\[==========\] [1-9][0-9]* tests\{0,1\} from .* ran' new.log || exit 1
+        [ "$(grep -a '^\[  FAILED  \] [^ ]*$' new.log | sort)" = "$([ $# = 0 ] || printf '[  FAILED  ] %s\n' "$@" | sort)" ]
+        SH
+    - name: The change passes all tests
+      if: matrix.kind == 'new'
+      run: |
+        programs="$changed brpc_hpack_unittest brpc_http_message_unittest brpc_http_parser_unittest brpc_http_status_code_unittest brpc_grpc_protocol_unittest"
+        sh config_brpc.sh --headers=/usr/include --libs=/usr/lib --cc=clang-12 --cxx=clang++-12 --nodebugsymbols
+        make -C test NEED_GPERFTOOLS=0 -j"$(nproc)" $programs
+        cd test
+        rc=0
+        for p in $programs; do
+          ./$p > $p.log 2>&1 < /dev/null || { rc=1; cat $p.log; }
+          echo "$p"
+          grep -a -E '^\[(==========|  PASSED  |  FAILED  )\]' $p.log | tail -n 12
+          grep -a -q '^\[  PASSED  \] [1-9]' $p.log || rc=1
+        done
+        exit $rc
+    - name: The new tests pass with a Turkish locale
+      if: matrix.kind == 'new'
+      working-directory: test
+      run: |
+        export preload=/tmp/turkish.so
+        bash /tmp/only_failures.sh brpc_h2_unsent_message_unittest
+        bash /tmp/only_failures.sh brpc_http_rpc_protocol_unittest
+    - name: The test for whitespace fails on the previous commit
+      if: matrix.kind == 'old'
+      run: |
+        git checkout HEAD~2 -- src && git log -1 --format='src of %h %s' HEAD~2
+        sh config_brpc.sh --headers=/usr/include --libs=/usr/lib --cc=clang-12 --cxx=clang++-12 --nodebugsymbols
+        make -C test NEED_GPERFTOOLS=0 -j"$(nproc)" $changed
+        cd test
+        bash /tmp/only_failures.sh brpc_h2_unsent_message_unittest
+        bash /tmp/only_failures.sh brpc_http_rpc_protocol_unittest $receive
+        grep -a -q '^te=trailers, $' new.log
+    - name: The new tests fail on master
+      if: matrix.kind == 'old'
+      run: |
+        git checkout HEAD~5 -- src && git log -1 --format='src of %h %s' HEAD~5
+        make -C test NEED_GPERFTOOLS=0 -j"$(nproc)" $changed
+        cd test
+        bash /tmp/only_failures.sh brpc_h2_unsent_message_unittest $request
+        bash /tmp/only_failures.sh brpc_http_rpc_protocol_unittest $response $receive
