@@ -1,0 +1,48 @@
+name: HTTP unit tests
+
+on:
+  push:
+    branches: [ 'test-*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    continue-on-error: true  # no failure mail, the result is still shown
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { name: 'Content-Type named by Connection, whitespace around TE', kind: current }
+        - { name: 'Control, Content-Type removed on purpose', kind: control }
+    steps:
+    - uses: actions/checkout@v7.0.1
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y make clang-12 libssl-dev libgflags-dev libprotobuf-dev libprotoc-dev \
+          protobuf-compiler libleveldb-dev libgtest-dev
+    - name: Remove Content-Type on purpose
+      if: matrix.kind == 'control'
+      run: |
+        sed -i 's/^        RemoveConnectionSpecificHeaders(res_header);$/&\n        res_header->RemoveHeader("content-type");/' src/brpc/policy/http_rpc_protocol.cpp
+        git diff --stat && git diff src | grep '^+ .*RemoveHeader("content-type")'
+    - name: Build
+      run: |
+        sh config_brpc.sh --headers=/usr/include --libs=/usr/lib --cc=clang-12 --cxx=clang++-12 --nodebugsymbols
+        make -C test NEED_GPERFTOOLS=0 -j"$(nproc)" brpc_h2_unsent_message_unittest brpc_http_rpc_protocol_unittest
+    - name: Run the two tests
+      working-directory: test
+      run: |
+        ./brpc_h2_unsent_message_unittest --gtest_filter=H2UnsentMessage.request_leaves_out_connection_specific_headers < /dev/null 2>&1 | tee request.log || true
+        ./brpc_http_rpc_protocol_unittest --gtest_filter=HttpTest.h2_response_leaves_out_connection_specific_headers < /dev/null 2>&1 | tee response.log || true
+        grep -a -q '^\[  PASSED  \] 1 test' request.log
+        if [ '${{ matrix.kind }}' = control ]; then
+          grep -a -q '^\[  FAILED  \] HttpTest.h2_response' response.log
+        else
+          grep -a -q '^\[  PASSED  \] 1 test' response.log
+        fi

@@ -3683,6 +3683,9 @@ TEST_F(HttpTest, h2_response_leaves_out_connection_specific_headers) {
                 << protocol.first << ": " << name;
         }
         EXPECT_TRUE(h.GetHeader("x-kept") != nullptr) << protocol.first;
+        EXPECT_FALSE(h.content_type().empty()) << protocol.first;
+        std::cerr << "content-type of " << protocol.first << ": '"
+                  << h.content_type() << "'" << std::endl;
         const std::string* encoding = h.GetHeader(protocol.second);
         EXPECT_TRUE(encoding != nullptr && *encoding == "gzip")
             << protocol.first << ": " << protocol.second;

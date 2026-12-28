@@ -431,6 +431,9 @@ TEST(H2UnsentMessage, request_leaves_out_connection_specific_headers) {
         { "trailers", true },
         { "TRAILERS", true },
         { "trailers, trailers", true },
+        { " trailers", true },
+        { "trailers ", true },
+        { "trailers, ", true },
     };
     for (const auto& te : te_values) {
         brpc::Controller expected;
